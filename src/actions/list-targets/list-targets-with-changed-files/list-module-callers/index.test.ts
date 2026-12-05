@@ -1,5 +1,5 @@
-import { buildModuleToCallers } from "./";
-import { expect, describe, it } from "vitest";
+import { buildModuleToCallers, listReachableModules } from "./";
+import { expect, describe, it, vi } from "vitest";
 
 describe("buildModuleToCallers", () => {
   // Input (moduleCalls):
@@ -156,5 +156,61 @@ describe("buildModuleToCallers", () => {
       "modules/vpc": ["terraform/aws/dev", "terraform/aws/prod"],
       "modules/network": ["terraform/gcp/dev"],
     });
+  });
+});
+
+describe("listReachableModules", () => {
+  const callsOf =
+    (graph: Record<string, string[]>) =>
+    (dir: string): Promise<string[]> =>
+      Promise.resolve(graph[dir] ?? []);
+
+  it("returns nothing when the directory calls no modules", async () => {
+    expect(await listReachableModules("aws/dev", callsOf({}))).toEqual([]);
+  });
+
+  it("follows a chain of module calls", async () => {
+    const actual = await listReachableModules(
+      "aws/dev",
+      callsOf({
+        "aws/dev": ["modules/a"],
+        "modules/a": ["modules/b"],
+      }),
+    );
+    expect(actual).toEqual(["modules/a", "modules/b"]);
+  });
+
+  it("visits a shared module once in a diamond", async () => {
+    const actual = await listReachableModules(
+      "aws/dev",
+      callsOf({
+        "aws/dev": ["modules/a", "modules/b"],
+        "modules/a": ["modules/c"],
+        "modules/b": ["modules/c"],
+      }),
+    );
+    expect(actual).toEqual(["modules/a", "modules/b", "modules/c"]);
+  });
+
+  it("terminates on a cycle and excludes the start directory", async () => {
+    const actual = await listReachableModules(
+      "modules/a",
+      callsOf({
+        "modules/a": ["modules/b"],
+        "modules/b": ["modules/a"],
+      }),
+    );
+    expect(actual).toEqual(["modules/b"]);
+  });
+
+  it("does not inspect modules other directories call", async () => {
+    const listCalls = vi.fn(
+      callsOf({ "aws/dev": ["modules/a"], "aws/prd": ["modules/x"] }),
+    );
+    await listReachableModules("aws/dev", listCalls);
+    expect(listCalls.mock.calls.map((c) => c[0])).toEqual([
+      "aws/dev",
+      "modules/a",
+    ]);
   });
 });

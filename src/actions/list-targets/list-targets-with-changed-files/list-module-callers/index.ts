@@ -20,15 +20,42 @@ export const list = async (
   executor: aqua.Executor,
 ): Promise<ModuleToCallers> => {
   const rawModuleCalls: ModuleCalls = {};
-
   for (const tfFile of configFiles) {
-    /** A relative path from git_root_dir to module caller */
-    const tfDir = path.dirname(tfFile);
-    /** absolute path to working directory */
-    const absTfDir = path.join(gitRootDir, path.dirname(tfFile));
-    if (!fs.existsSync(path.join(absTfDir, "terragrunt.hcl"))) {
+    if (tfFile == "") {
       continue;
     }
+    /** a relative path from git_root_dir to module caller */
+    const tfDir = path.dirname(tfFile);
+    const calls = await listModuleCalls(
+      gitRootDir,
+      tfDir,
+      githubToken,
+      executor,
+    );
+    rawModuleCalls[tfDir] = [...(rawModuleCalls[tfDir] ?? []), ...calls];
+  }
+  return buildModuleToCallers(rawModuleCalls);
+};
+
+/**
+ * List local-path modules that a directory calls directly.
+ * @param gitRootDir - Absolute path to the git root directory
+ * @param tfDir - Relative path from git_root_dir to the directory
+ * @param githubToken - GitHub token used to post a PR comment when `terraform-config-inspect` fails
+ * @param executor
+ * @returns Relative paths from git_root_dir to modules called by tfDir
+ */
+export const listModuleCalls = async (
+  gitRootDir: string,
+  tfDir: string,
+  githubToken: string,
+  executor: aqua.Executor,
+): Promise<string[]> => {
+  const calls: string[] = [];
+  /** absolute path to working directory */
+  const absTfDir = path.join(gitRootDir, tfDir);
+
+  if (fs.existsSync(path.join(absTfDir, "terragrunt.hcl"))) {
     const tmpobj = tmp.fileSync();
     await executor.exec("aqua", ["i", "-l", "-a"], {
       cwd: absTfDir,
@@ -72,69 +99,67 @@ export const list = async (
     /** A relative path from working directory to module dir */
     const source = JSON.parse(fs.readFileSync(tmpobj.name, "utf8")).terraform
       ?.source;
-    if (!source) {
-      continue;
+    if (
+      source &&
+      (source.startsWith("." + path.sep) || source.startsWith(".." + path.sep))
+    ) {
+      /** A relative path from git root dir to source */
+      calls.push(path.join(tfDir, source));
     }
+  }
+
+  const outInspect = await executor.getExecOutput(
+    "terraform-config-inspect",
+    ["--json"],
+    {
+      cwd: absTfDir,
+      group: "terraform-config-inspect",
+      comment: {
+        token: githubToken,
+        key: "terraform-config-inspect",
+        vars: { tfaction_target: tfDir },
+      },
+    },
+  );
+  const inspection = JSON.parse(outInspect.stdout);
+
+  /** List of relative paths from git_root_dir to modules */
+  for (const module of Object.values(
+    inspection["module_calls"] as Record<string, { source: string }>,
+  )) {
+    const source = module.source;
     if (
       source.startsWith("." + path.sep) ||
       source.startsWith(".." + path.sep)
     ) {
-      /** A relative path from git root dir to source */
-      const normalizedSource = path.join(tfDir, source);
-      if (rawModuleCalls[tfDir] === undefined) {
-        rawModuleCalls[tfDir] = [normalizedSource];
-      } else {
-        rawModuleCalls[tfDir].push(normalizedSource);
+      calls.push(path.join(tfDir, source));
+    }
+  }
+  return calls;
+};
+
+/**
+ * Lists modules reachable from a directory, directly or through other modules.
+ * @param start - Relative path from git_root_dir to the starting directory
+ * @param listCalls - Returns the modules a directory calls directly
+ * @returns Relative paths from git_root_dir to reachable modules, excluding start
+ */
+export const listReachableModules = async (
+  start: string,
+  listCalls: (dir: string) => Promise<string[]>,
+): Promise<string[]> => {
+  const seen = new Set([start]);
+  const queue = [start];
+  for (let dir = queue.shift(); dir !== undefined; dir = queue.shift()) {
+    for (const module of await listCalls(dir)) {
+      if (!seen.has(module)) {
+        seen.add(module);
+        queue.push(module);
       }
     }
   }
-
-  for (const tfFile of configFiles) {
-    if (tfFile == "") {
-      continue;
-    }
-
-    /** a relative path from git_root_dir to module caller */
-    const tfDir = path.dirname(tfFile);
-    /** absolute path to working directory */
-    const absTfDir = path.join(gitRootDir, tfDir);
-
-    const outInspect = await executor.getExecOutput(
-      "terraform-config-inspect",
-      ["--json"],
-      {
-        cwd: absTfDir,
-        group: "terraform-config-inspect",
-        comment: {
-          token: githubToken,
-          key: "terraform-config-inspect",
-          vars: { tfaction_target: tfDir },
-        },
-      },
-    );
-    const inspection = JSON.parse(outInspect.stdout);
-
-    /** List of relative paths from git_root_dir to modules */
-    const arr = Object.values(
-      inspection["module_calls"] as Record<string, { source: string }>,
-    ).flatMap((module) => {
-      const source = module.source;
-      if (
-        source.startsWith("." + path.sep) ||
-        source.startsWith(".." + path.sep)
-      ) {
-        return [path.join(tfDir, source)];
-      } else {
-        return [];
-      }
-    });
-    if (rawModuleCalls[tfDir] === undefined) {
-      rawModuleCalls[tfDir] = arr;
-    } else {
-      rawModuleCalls[tfDir].push(...arr);
-    }
-  }
-  return buildModuleToCallers(rawModuleCalls);
+  seen.delete(start);
+  return [...seen];
 };
 
 /**
