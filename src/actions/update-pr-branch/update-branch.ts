@@ -1,3 +1,4 @@
+import * as path from "path";
 import * as github from "@actions/github";
 
 // Type definitions for testable business logic
@@ -99,6 +100,77 @@ export const listRelatedPullRequests = async (
   );
 
   return parseGraphQLResult(result);
+};
+
+export type PullRequestFiles = {
+  number: number;
+  changedFiles: number;
+  files: { nodes: Array<{ path: string }> } | null;
+};
+
+// A PR is related if it changes a file under any prefix.
+// PRs with more files than were fetched are treated as related, like setup's updateIf300Files.
+export const matchPullRequestsByPaths = (
+  prs: PullRequestFiles[],
+  /** relative paths from the repository root */
+  prefixes: string[],
+): number[] =>
+  prs
+    .filter((pr) => {
+      const files = pr.files?.nodes ?? [];
+      return (
+        pr.changedFiles > files.length ||
+        files.some((f) =>
+          prefixes.some(
+            (p) => !path.relative(p, f.path).startsWith(".." + path.sep),
+          ),
+        )
+      );
+    })
+    .map((pr) => pr.number);
+
+// List related pull requests by the files they change instead of by the target label
+export const listPullRequestsByPaths = async (input: {
+  octokit: OctokitType;
+  owner: string;
+  repo: string;
+  prefixes: string[];
+}): Promise<number[]> => {
+  const { octokit, owner, repo, prefixes } = input;
+  const q = `repo:${owner}/${repo} is:pr is:open -label:tfaction:disable-auto-update`;
+  const prs: PullRequestFiles[] = [];
+  let after: string | null = null;
+  do {
+    const result: {
+      search: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: Array<PullRequestFiles | null>;
+      };
+    } = await octokit.graphql(
+      `
+      query($q: String!, $after: String) {
+        search(query: $q, type: ISSUE, first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            ... on PullRequest {
+              number
+              changedFiles
+              files(first: 100) { nodes { path } }
+            }
+          }
+        }
+      }
+    `,
+      { q, after },
+    );
+    for (const pr of result.search.nodes) {
+      if (pr) prs.push(pr);
+    }
+    after = result.search.pageInfo.hasNextPage
+      ? result.search.pageInfo.endCursor
+      : null;
+  } while (after);
+  return matchPullRequestsByPaths(prs, prefixes);
 };
 
 // Update branches by creating commits via GitHub API

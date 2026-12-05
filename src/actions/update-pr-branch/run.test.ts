@@ -6,6 +6,7 @@ vi.mock("@actions/github", () => ({
 }));
 
 vi.mock("./update-branch", () => ({
+  listPullRequestsByPaths: vi.fn(),
   listRelatedPullRequests: vi.fn(),
   updateBranchByCommit: vi.fn(),
   updateBranchBySecurefix: vi.fn(),
@@ -13,11 +14,12 @@ vi.mock("./update-branch", () => ({
 
 import * as github from "@actions/github";
 import {
+  listPullRequestsByPaths,
   listRelatedPullRequests,
   updateBranchByCommit,
   updateBranchBySecurefix,
 } from "./update-branch";
-import { run } from "./run";
+import { run, withModulePaths } from "./run";
 
 const appOctokit = { request: () => Promise.resolve({ data: {} }) };
 const newAppOctokit = () => appOctokit;
@@ -192,5 +194,57 @@ describe("run", () => {
     await run(input);
 
     expect(revokeToken).not.toHaveBeenCalled();
+  });
+});
+
+describe("related PR search", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(listRelatedPullRequests).mockResolvedValue([1, 2]);
+    vi.mocked(listPullRequestsByPaths).mockResolvedValue([2, 3]);
+  });
+
+  const updatedPRs = () =>
+    vi.mocked(updateBranchByCommit).mock.calls[0][0].prNumbers;
+
+  it("searches by the target label by default", async () => {
+    await run(createBaseInput());
+    expect(updatedPRs()).toEqual([1, 2]);
+    expect(listPullRequestsByPaths).not.toHaveBeenCalled();
+  });
+
+  it("searches by changed files when path prefixes are given", async () => {
+    await run(createBaseInput({ pathPrefixes: ["aws/dev/vpc"] }));
+    expect(updatedPRs()).toEqual([2, 3]);
+    expect(listRelatedPullRequests).not.toHaveBeenCalled();
+    expect(listPullRequestsByPaths).toHaveBeenCalledWith(
+      expect.objectContaining({ prefixes: ["aws/dev/vpc"] }),
+    );
+  });
+});
+
+describe("withModulePaths", () => {
+  it("returns the working directory and its modules", async () => {
+    const logger = createMockLogger();
+    const actual = await withModulePaths(
+      "aws/dev",
+      () => Promise.resolve(["modules/vpc"]),
+      logger,
+    );
+    expect(actual).toEqual(["aws/dev", "modules/vpc"]);
+    expect(logger.warning).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the working directory and warns when listing modules fails", async () => {
+    const logger = createMockLogger();
+    const actual = await withModulePaths(
+      "aws/dev",
+      () => Promise.reject(new Error("inspect failed")),
+      logger,
+    );
+    expect(actual).toEqual(["aws/dev"]);
+    expect(logger.warning).toHaveBeenCalledWith(
+      "Failed to list modules called by aws/dev, so only PRs changing aws/dev are updated: Error: inspect failed",
+    );
   });
 });

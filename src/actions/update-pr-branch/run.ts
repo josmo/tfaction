@@ -2,6 +2,7 @@ import type { Client } from "@suzuki-shunsuke/github-app-token";
 import type { NewAppOctokit } from "../../lib/app_octokit";
 import * as github from "@actions/github";
 import {
+  listPullRequestsByPaths,
   listRelatedPullRequests,
   updateBranchByCommit,
   updateBranchBySecurefix,
@@ -12,6 +13,11 @@ import {
 export type RunInput = {
   githubToken: string;
   target: string;
+  /**
+   * Relative paths from the repository root whose changes make a PR related.
+   * If set, related PRs are found by changed files instead of the target label.
+   */
+  pathPrefixes?: string[];
   csmActionsServerRepository: string;
   newAppOctokit: NewAppOctokit;
   repoOwner: string;
@@ -31,12 +37,19 @@ export type RunInput = {
 
 export const run = async (input: RunInput): Promise<void> => {
   const octokit = github.getOctokit(input.githubToken);
-  const prNumbers = await listRelatedPullRequests({
-    octokit,
-    owner: input.repoOwner,
-    repo: input.repoName,
-    target: input.target,
-  });
+  const prNumbers = input.pathPrefixes
+    ? await listPullRequestsByPaths({
+        octokit,
+        owner: input.repoOwner,
+        repo: input.repoName,
+        prefixes: input.pathPrefixes,
+      })
+    : await listRelatedPullRequests({
+        octokit,
+        owner: input.repoOwner,
+        repo: input.repoName,
+        target: input.target,
+      });
 
   if (input.csmActionsServerRepository) {
     const token = await input.createGithubAppToken({
@@ -74,5 +87,21 @@ export const run = async (input: RunInput): Promise<void> => {
       prNumbers,
       logger: input.logger,
     });
+  }
+};
+
+// Finding modules is best effort: if it fails, PRs changing the working directory are still updated.
+export const withModulePaths = async (
+  workingDir: string,
+  listModules: () => Promise<string[]>,
+  logger: Logger,
+): Promise<string[]> => {
+  try {
+    return [workingDir, ...(await listModules())];
+  } catch (error) {
+    logger.warning(
+      `Failed to list modules called by ${workingDir}, so only PRs changing ${workingDir} are updated: ${error}`,
+    );
+    return [workingDir];
   }
 };

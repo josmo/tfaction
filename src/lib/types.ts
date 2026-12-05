@@ -332,6 +332,11 @@ export const RawConfig = z.object({
       enabled: z.boolean().optional(),
     })
     .optional(),
+  update_pr_branch: z
+    .object({
+      related_pr_search: z.enum(["label", "path"]).optional(),
+    })
+    .optional(),
   terraform_command: z.string().default("terraform"),
   working_directory_file: z.string().default("tfaction.yaml"),
   module_file: z.string().default("tfaction_module.yaml"),

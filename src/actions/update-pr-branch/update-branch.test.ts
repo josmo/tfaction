@@ -3,6 +3,8 @@ import {
   buildSearchQuery,
   parseGraphQLResult,
   listRelatedPullRequests,
+  listPullRequestsByPaths,
+  matchPullRequestsByPaths,
   updateBranchByCommit,
   updateBranchBySecurefix,
   type Logger,
@@ -146,6 +148,103 @@ describe("listRelatedPullRequests", () => {
     expect(query).toContain("search(query: $q, type: ISSUE, first: 100)");
     expect(query).toContain("... on PullRequest");
     expect(query).toContain("number");
+  });
+});
+
+describe("matchPullRequestsByPaths", () => {
+  const pr = (
+    number: number,
+    paths: string[],
+    changedFiles = paths.length,
+  ) => ({
+    number,
+    changedFiles,
+    files: { nodes: paths.map((path) => ({ path })) },
+  });
+
+  it("matches files under a prefix", () => {
+    expect(
+      matchPullRequestsByPaths(
+        [pr(1, ["aws/dev/main.tf"]), pr(2, ["aws/prd/main.tf"])],
+        ["aws/dev"],
+      ),
+    ).toEqual([1]);
+  });
+
+  it("does not match a sibling directory sharing the prefix", () => {
+    expect(
+      matchPullRequestsByPaths([pr(1, ["aws/dev2/main.tf"])], ["aws/dev"]),
+    ).toEqual([]);
+  });
+
+  it("matches files under any module prefix", () => {
+    expect(
+      matchPullRequestsByPaths(
+        [pr(1, ["modules/vpc/main.tf"])],
+        ["aws/dev", "modules/vpc"],
+      ),
+    ).toEqual([1]);
+  });
+
+  it("treats PRs with more files than were fetched as related", () => {
+    expect(
+      matchPullRequestsByPaths([pr(1, ["docs/a.md"], 150)], ["aws/dev"]),
+    ).toEqual([1]);
+  });
+
+  it("matches every file when the prefix is the repository root", () => {
+    expect(matchPullRequestsByPaths([pr(1, ["main.tf"])], ["."])).toEqual([1]);
+  });
+});
+
+describe("listPullRequestsByPaths", () => {
+  it("pages through all open PRs, skips null nodes and searches without the target label", async () => {
+    const graphql = vi
+      .fn()
+      .mockResolvedValueOnce({
+        search: {
+          pageInfo: { hasNextPage: true, endCursor: "c1" },
+          nodes: [
+            {
+              number: 1,
+              changedFiles: 1,
+              files: { nodes: [{ path: "aws/dev/main.tf" }] },
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        search: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            null,
+            {
+              number: 2,
+              changedFiles: 1,
+              files: { nodes: [{ path: "aws/dev/variables.tf" }] },
+            },
+          ],
+        },
+      });
+
+    const result = await listPullRequestsByPaths({
+      octokit: {
+        graphql,
+      } as unknown as ListRelatedPullRequestsInput["octokit"],
+      owner: "owner",
+      repo: "repo",
+      prefixes: ["aws/dev"],
+    });
+
+    expect(result).toEqual([1, 2]);
+    expect(graphql).toHaveBeenNthCalledWith(1, expect.any(String), {
+      q: "repo:owner/repo is:pr is:open -label:tfaction:disable-auto-update",
+      after: null,
+    });
+    expect(graphql).toHaveBeenNthCalledWith(2, expect.any(String), {
+      q: "repo:owner/repo is:pr is:open -label:tfaction:disable-auto-update",
+      after: "c1",
+    });
   });
 });
 

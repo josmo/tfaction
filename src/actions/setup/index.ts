@@ -116,12 +116,15 @@ export const main = async () => {
         throw new Error("PR branch is updated");
       }
 
-      // Add label to PR (only for PRs)
-      await addLabelToPR(
-        octokit,
-        targetConfig.target,
-        github.context.payload.pull_request?.number ?? 0,
-      );
+      // Add label to PR (only for PRs).
+      // The label is only used by update-pr-branch's label search.
+      if (config.update_pr_branch?.related_pr_search !== "path") {
+        await addLabelToPR(
+          octokit,
+          targetConfig.target,
+          github.context.payload.pull_request?.number ?? 0,
+        );
+      }
     }
   }
 

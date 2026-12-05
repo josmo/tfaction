@@ -28,6 +28,30 @@ By running the update-pr-branch action after the apply action, you can automate 
 If you do not want automatic updates, simply do not run the update-pr-branch action. However, as mentioned above, updating before merging is necessary, so this is not recommended.
 You can also add the `tfaction:disable-auto-update` label to a PR to prevent that PR from being automatically updated.
 
+### How related PRs are found
+
+By default, the `setup` action adds a label named after the target to each PR, and update-pr-branch finds related PRs by that label.
+In repositories with many targets this creates many labels, so you can find related PRs by their changed files instead.
+
+```yaml
+# tfaction-root.yaml
+update_pr_branch:
+  related_pr_search: path # label (default) or path
+```
+
+With `path`:
+
+- The `setup` action no longer adds the target label.
+- A PR is related if it changes files under the target's working directory.
+- If [update_local_path_module_caller](detect-module-dependency.md) is enabled, files under local-path modules that the target calls, directly or indirectly, also count.
+  If finding those modules fails, a warning is logged and only the working directory is used.
+- PRs that change more than 100 files are treated as related.
+
+`path` mode does not find:
+
+- PRs that only move files out of the working directory, because only the new path of a renamed file is checked.
+- PRs whose target was selected by something other than a changed file, such as a label.
+
 ## 2. Automatic Update During PR CI
 
 When CI runs on a PR, the `setup` action compares the feature branch with the base branch and automatically updates the feature branch if it is behind.

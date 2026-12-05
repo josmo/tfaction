@@ -37,7 +37,7 @@ Action to run at the beginning of plan and apply jobs.
 1. Run ci-info to get PR information. Export as environment variables and write to temporary files
 2. Fail if the SHA running the workflow is not the latest head SHA of the PR
 3. If the PR branch is outdated, update the branch
-4. Add the root module label to the PR
+4. Add the root module label to the PR, unless `update_pr_branch.related_pr_search` is `path`
 5. Export settings as environment variables and outputs
 6. Aggregate secrets into JSON and output
 7. If configured, update `aqua-checksums.json`
